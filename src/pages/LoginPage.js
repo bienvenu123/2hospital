@@ -22,7 +22,12 @@ const LoginPage = () => {
     if (isAuthenticated()) {
       navigate('/dashboard', { replace: true });
     }
-  }, [navigate]);
+    
+    // Show session timeout message if redirected due to timeout
+    if (location.state?.message) {
+      setError(location.state.message);
+    }
+  }, [navigate, location.state]);
 
   const handleChange = (e) => {
     setFormData({

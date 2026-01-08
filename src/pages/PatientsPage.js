@@ -1,12 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import {
   getPatients,
-  getPatient,
   createPatient,
   updatePatient,
   deletePatient,
   searchPatients
 } from '../services/patientService';
+import { getInsurances } from '../services/insuranceService';
 import { getAppointmentsByDoctor } from '../services/appointmentService';
 import { getCurrentDoctorId, isDoctor } from '../utils/doctorUtils';
 import { getCurrentUser } from '../services/authService';
@@ -30,17 +30,37 @@ const PatientsPage = () => {
     date_of_birth: '',
     phone: '',
     email: '',
-    address: ''
+    address: {
+      district: '',
+      sector: ''
+    },
+    origin: 'Rwandan',
+    insurance: '',
+    patient_id: ''
   });
+  
+  // Insurance list state
+  const [insurances, setInsurances] = useState([]);
   
   // Filter and search state
   const [searchQuery, setSearchQuery] = useState('');
   const [genderFilter, setGenderFilter] = useState('');
 
-  // Fetch patients on component mount
+  // Fetch patients and insurances on component mount
   useEffect(() => {
     fetchPatients();
+    fetchInsurances();
   }, []);
+
+  const fetchInsurances = async () => {
+    try {
+      const response = await getInsurances();
+      setInsurances(response.data || []);
+    } catch (err) {
+      console.error('Error fetching insurances:', err);
+      // Don't show error to user, just log it - insurance is optional
+    }
+  };
 
   // Search patients when query changes
   useEffect(() => {
@@ -53,6 +73,7 @@ const PatientsPage = () => {
       fetchPatients();
     }
   }, [searchQuery]);
+
 
   const fetchPatients = async () => {
     setLoading(true);
@@ -171,10 +192,29 @@ const PatientsPage = () => {
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;
-    setFormData(prev => ({
-      ...prev,
-      [name]: value
-    }));
+    
+    // Handle nested address fields
+    if (name === 'district' || name === 'sector') {
+      setFormData(prev => ({
+          ...prev,
+          address: {
+            ...prev.address,
+            [name]: value
+          }
+      }));
+    } else {
+      setFormData(prev => {
+        const newData = {
+          ...prev,
+          [name]: value
+        };
+        // Ensure origin always has a value
+        if (name === 'origin' && (!value || value.trim() === '')) {
+            newData.origin = 'Rwandan';
+        }
+        return newData;
+      });
+    }
   };
 
   const handleFilterChange = (e) => {
@@ -188,6 +228,12 @@ const PatientsPage = () => {
       const dob = patient.date_of_birth 
         ? new Date(patient.date_of_birth).toISOString().split('T')[0]
         : '';
+      
+      // Handle nested address structure
+      const address = patient.address && typeof patient.address === 'object' 
+        ? patient.address 
+        : { district: '', sector: '' };
+      
       setFormData({
         first_name: patient.first_name || '',
         last_name: patient.last_name || '',
@@ -195,7 +241,15 @@ const PatientsPage = () => {
         date_of_birth: dob,
         phone: patient.phone || '',
         email: patient.email || '',
-        address: patient.address || ''
+        address: {
+          district: address.district || '',
+          sector: address.sector || ''
+        },
+        origin: patient.origin || 'Rwandan',
+        insurance: patient.insurance && typeof patient.insurance === 'object' 
+          ? patient.insurance._id 
+          : (patient.insurance || ''),
+        patient_id: patient.patient_id || ''
       });
     } else {
       setEditingPatient(null);
@@ -206,12 +260,28 @@ const PatientsPage = () => {
         date_of_birth: '',
         phone: '',
         email: '',
-        address: ''
+        address: {
+          district: '',
+          sector: ''
+        },
+        origin: 'Rwandan',
+        insurance: '',
+        patient_id: ''
       });
     }
     setShowModal(true);
     setError(null);
     setSuccess(null);
+    
+    // Ensure origin is always set after opening modal
+    setTimeout(() => {
+      setFormData(prev => {
+        if (!prev.origin || prev.origin.trim() === '') {
+          return { ...prev, origin: 'Rwandan' };
+        }
+        return prev;
+      });
+    }, 0);
   };
 
   const handleCloseModal = () => {
@@ -224,7 +294,13 @@ const PatientsPage = () => {
       date_of_birth: '',
       phone: '',
       email: '',
-      address: ''
+      address: {
+        district: '',
+        sector: ''
+      },
+      origin: 'Rwandan',
+      insurance: '',
+      patient_id: ''
     });
     setError(null);
     setSuccess(null);
@@ -236,11 +312,65 @@ const PatientsPage = () => {
     setSuccess(null);
     
     try {
+      // Validate required fields
+      if (!formData.first_name || !formData.first_name.trim()) {
+        setError('First name is required');
+        return;
+      }
+      if (!formData.last_name || !formData.last_name.trim()) {
+        setError('Last name is required');
+        return;
+      }
+      if (!formData.email || !formData.email.trim()) {
+        setError('Email is required');
+        return;
+      }
+      if (!formData.phone || !formData.phone.trim()) {
+        setError('Phone number is required');
+        return;
+      }
+      if (!formData.date_of_birth) {
+        setError('Date of birth is required');
+        return;
+      }
+      if (!formData.address.district || !formData.address.district.trim()) {
+        setError('District is required');
+        return;
+      }
+      if (!formData.address.sector || !formData.address.sector.trim()) {
+        setError('Sector is required');
+        return;
+      }
+      // Prepare data for submission
+      const submitData = {
+        first_name: formData.first_name.trim(),
+        last_name: formData.last_name.trim(),
+        gender: formData.gender,
+        date_of_birth: formData.date_of_birth,
+        phone: formData.phone.trim(),
+        email: formData.email.trim().toLowerCase(),
+        address: {
+          district: formData.address.district.trim(),
+          sector: formData.address.sector.trim()
+        },
+        origin: formData.origin || 'Rwandan'
+      };
+      
+      // Only include insurance if provided and not empty
+      if (formData.insurance && formData.insurance.trim() !== '') {
+        submitData.insurance = formData.insurance.trim();
+      }
+      
+      // Only include patient_id if provided (optional - will be auto-generated if not provided)
+      if (formData.patient_id && formData.patient_id.trim() !== '') {
+        submitData.patient_id = formData.patient_id.trim();
+      }
+      
       if (editingPatient) {
-        await updatePatient(editingPatient._id, formData);
+        await updatePatient(editingPatient._id, submitData);
         setSuccess('Patient updated successfully!');
       } else {
-        await createPatient(formData);
+        await createPatient(submitData);
         setSuccess('Patient created successfully!');
       }
       
@@ -248,6 +378,7 @@ const PatientsPage = () => {
       fetchPatients();
     } catch (err) {
       // Pass the full error object to ErrorDisplay component
+      console.error('Error creating/updating patient:', err);
       setError(err);
     }
   };
@@ -382,6 +513,7 @@ const PatientsPage = () => {
           <table className="patients-table">
             <thead>
               <tr>
+                <th>Patient ID</th>
                 <th>Name</th>
                 <th>Gender</th>
                 <th>Age</th>
@@ -389,6 +521,8 @@ const PatientsPage = () => {
                 <th>Phone</th>
                 <th>Email</th>
                 <th>Address</th>
+                <th>Origin</th>
+                <th>Insurance</th>
                 <th>Created At</th>
                 <th>Actions</th>
               </tr>
@@ -396,6 +530,11 @@ const PatientsPage = () => {
             <tbody>
               {filteredPatients.map(patient => (
                 <tr key={patient._id}>
+                  <td>
+                    <span style={{ fontFamily: 'monospace', fontWeight: '600', color: '#007bff' }}>
+                      {patient.patient_id || 'N/A'}
+                    </span>
+                  </td>
                   <td className="patient-name">
                     {patient.first_name} {patient.last_name}
                   </td>
@@ -409,9 +548,27 @@ const PatientsPage = () => {
                   <td>{patient.phone}</td>
                   <td>{patient.email}</td>
                   <td className="address-cell">
-                    {patient.address || <span className="text-muted">N/A</span>}
+                    {patient.address && typeof patient.address === 'object' ? (
+                      <>
+                        {patient.address.district && <div>{patient.address.district}</div>}
+                        {patient.address.sector && <div style={{ fontSize: '0.875rem', color: '#6c757d' }}>{patient.address.sector}</div>}
+                        {!patient.address.district && !patient.address.sector && <span className="text-muted">N/A</span>}
+                      </>
+                    ) : (
+                      <span className="text-muted">N/A</span>
+                    )}
                   </td>
-                  <td>{formatDate(patient.createdAt)}</td>
+                  <td>
+                    <span className={`origin-badge origin-${patient.origin?.toLowerCase().replace(/\s+/g, '-') || 'unknown'}`}>
+                      {patient.origin || 'N/A'}
+                    </span>
+                  </td>
+                  <td>
+                    {patient.insurance && typeof patient.insurance === 'object' 
+                      ? patient.insurance.insurance_name || 'N/A'
+                      : 'N/A'}
+                  </td>
+                  <td>{formatDate(patient.createdAt || patient.created_at)}</td>
                   <td>
                     <div className="action-buttons">
                       <button
@@ -527,16 +684,79 @@ const PatientsPage = () => {
                 />
               </div>
 
+              <div className="form-row">
+                <div className="form-group">
+                  <label htmlFor="district">District *</label>
+                  <input
+                    type="text"
+                    id="district"
+                    name="district"
+                    value={formData.address.district}
+                    onChange={handleInputChange}
+                    required
+                    placeholder="Enter district..."
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label htmlFor="sector">Sector *</label>
+                  <input
+                    type="text"
+                    id="sector"
+                    name="sector"
+                    value={formData.address.sector}
+                    onChange={handleInputChange}
+                    required
+                    placeholder="Enter sector..."
+                  />
+                </div>
+              </div>
+
+              <div className="form-row">
+                <div className="form-group">
+                  <label htmlFor="origin">Origin *</label>
+                  <input
+                    type="text"
+                    id="origin"
+                    name="origin"
+                    value={formData.origin || 'Rwandan'}
+                    onChange={handleInputChange}
+                    required
+                    placeholder="e.g., Rwandan, East African, etc."
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label htmlFor="insurance">Insurance</label>
+                  <select
+                    id="insurance"
+                    name="insurance"
+                    value={formData.insurance}
+                    onChange={handleInputChange}
+                  >
+                    <option value="">None</option>
+                    {insurances.map(insurance => (
+                      <option key={insurance._id} value={insurance._id}>
+                        {insurance.insurance_name || insurance.name || insurance._id}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
               <div className="form-group">
-                <label htmlFor="address">Address</label>
-                <textarea
-                  id="address"
-                  name="address"
-                  value={formData.address}
+                <label htmlFor="patient_id">Patient ID</label>
+                <input
+                  type="text"
+                  id="patient_id"
+                  name="patient_id"
+                  value={formData.patient_id}
                   onChange={handleInputChange}
-                  rows="3"
-                  placeholder="Enter patient address..."
+                  placeholder="Leave empty for auto-generation (e.g., PAT-000001)"
                 />
+                <small style={{ color: '#6c757d', fontSize: '0.875rem' }}>
+                  Leave empty to auto-generate patient ID
+                </small>
               </div>
 
               {error && <ErrorDisplay error={error} />}

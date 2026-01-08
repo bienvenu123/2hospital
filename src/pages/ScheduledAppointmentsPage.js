@@ -7,11 +7,12 @@ import {
   createAppointment,
   getAppointments
 } from '../services/appointmentService';
-import { getPatients, createPatient } from '../services/patientService';
+import { getPatients, createPatient, searchPatients } from '../services/patientService';
 import { getDoctors, getDoctor } from '../services/doctorService';
 import { getDepartments } from '../services/departmentService';
 import { createNotification } from '../services/notificationService';
 import { isAuthenticated } from '../services/authService';
+import { generateTimeSlots, isValid15MinuteInterval, roundTo15Minutes } from '../utils/timeUtils';
 import ErrorDisplay from '../components/ErrorDisplay';
 import HospitalLogo from '../components/HospitalLogo';
 import './ScheduledAppointmentsPage.css';
@@ -22,9 +23,13 @@ const ScheduledAppointmentsPage = () => {
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(null);
   const [scheduleBookings, setScheduleBookings] = useState({}); // Track bookings per schedule
+  const [timeAvailability, setTimeAvailability] = useState({}); // Track which times are available
+  const [timeCheckLoading, setTimeCheckLoading] = useState(false);
   
   // Form state for booking
   const [showBookingModal, setShowBookingModal] = useState(false);
+  const [showSuccessModal, setShowSuccessModal] = useState(false);
+  const [successModalData, setSuccessModalData] = useState(null);
   const [patientType, setPatientType] = useState('existing'); // 'existing' or 'new'
   const [formData, setFormData] = useState({
     patient_id: '',
@@ -44,13 +49,23 @@ const ScheduledAppointmentsPage = () => {
     phone: '',
     date_of_birth: '',
     gender: '',
-    address: ''
+    address: {
+      district: '',
+      sector: ''
+    },
+    origin: 'Rwandan'
   });
   
   // Dropdown data
   const [patients, setPatients] = useState([]);
   const [doctors, setDoctors] = useState([]);
   const [departments, setDepartments] = useState([]);
+  
+  // Patient search state
+  const [patientSearchQuery, setPatientSearchQuery] = useState('');
+  const [patientSearchResults, setPatientSearchResults] = useState([]);
+  const [showPatientResults, setShowPatientResults] = useState(false);
+  const [searchingPatients, setSearchingPatients] = useState(false);
 
   // Helper function to convert day of week to next occurrence date
   const getNextDateForDay = (dayOfWeek) => {
@@ -86,11 +101,11 @@ const ScheduledAppointmentsPage = () => {
           ? schedule.doctor_id._id 
           : schedule.doctor_id;
         
-        if (!doctorId) return 0;
+        if (!doctorId) return { scheduleId: schedule._id, count: 0 };
         
         // Get next occurrence date for this schedule's day
         const appointmentDate = getNextDateForDay(schedule.day_of_week);
-        if (!appointmentDate) return 0;
+        if (!appointmentDate) return { scheduleId: schedule._id, count: 0 };
         
         // Format date for API (YYYY-MM-DD)
         const dateForAPI = appointmentDate;
@@ -117,10 +132,10 @@ const ScheduledAppointmentsPage = () => {
           return aptMinutes >= startMinutes && aptMinutes <= endMinutes;
         });
         
-        return appointmentsInRange.length;
+        return { scheduleId: schedule._id, count: appointmentsInRange.length };
       } catch (err) {
         console.error('Error fetching appointments count:', err);
-        return 0;
+        return { scheduleId: schedule._id, count: 0 };
       }
     };
 
@@ -131,12 +146,16 @@ const ScheduledAppointmentsPage = () => {
       const schedulesData = response.data || [];
       setSchedules(schedulesData);
       
-      // Fetch booking counts for each schedule
+      // Fetch booking counts for all schedules in parallel (much faster!)
+      const countPromises = schedulesData.map(schedule => getAppointmentsCountForSchedule(schedule));
+      const countResults = await Promise.all(countPromises);
+      
+      // Convert results array to object
       const bookingCounts = {};
-      for (const schedule of schedulesData) {
-        const count = await getAppointmentsCountForSchedule(schedule);
-        bookingCounts[schedule._id] = count;
-      }
+      countResults.forEach(({ scheduleId, count }) => {
+        bookingCounts[scheduleId] = count;
+      });
+      
       setScheduleBookings(bookingCounts);
     } catch (err) {
       const errorMessage = err.message || 
@@ -190,7 +209,115 @@ const ScheduledAppointmentsPage = () => {
     fetchDepartments();
   }, [fetchPatients, fetchDoctors, fetchDepartments]);
 
-  const handleInputChange = (e) => {
+  // Fetch booked times when doctor and date are selected
+  useEffect(() => {
+    const fetchBookedTimes = async () => {
+      if (formData.doctor_id && formData.appointment_date) {
+        try {
+          const existingAppointmentsResponse = await getAppointments({
+            doctor_id: formData.doctor_id,
+            date: formData.appointment_date,
+            status: 'scheduled'
+          });
+          
+          const existingAppointments = existingAppointmentsResponse.data || [];
+          const bookedTimes = {};
+          
+          // Mark all booked times as unavailable
+          existingAppointments.forEach(apt => {
+            if (apt.appointment_time) {
+              bookedTimes[apt.appointment_time] = false;
+            }
+          });
+          
+          setTimeAvailability(bookedTimes);
+        } catch (err) {
+          console.error('Error fetching booked times:', err);
+        }
+      } else {
+        setTimeAvailability({});
+      }
+    };
+
+    fetchBookedTimes();
+  }, [formData.doctor_id, formData.appointment_date]);
+
+  // Check if selected time is already booked
+  const checkTimeAvailability = async (doctorId, date, time) => {
+    if (!doctorId || !date || !time) {
+      setTimeAvailability({});
+      return;
+    }
+
+    setTimeCheckLoading(true);
+    try {
+      const existingAppointmentsResponse = await getAppointments({
+        doctor_id: doctorId,
+        date: date,
+        status: 'scheduled'
+      });
+      
+      const existingAppointments = existingAppointmentsResponse.data || [];
+      const isBooked = existingAppointments.some(apt => apt.appointment_time === time);
+      
+      setTimeAvailability({
+        [time]: !isBooked // true if available, false if booked
+      });
+      
+      if (isBooked) {
+        const formattedDate = new Date(date).toLocaleDateString('en-US', {
+          weekday: 'long',
+          year: 'numeric',
+          month: 'long',
+          day: 'numeric'
+        });
+        setError(`⚠️ This time slot (${time}) has already been booked by another patient on ${formattedDate}. Please select a different time.`);
+      } else {
+        // Clear error if time is available
+        setError(null);
+      }
+    } catch (err) {
+      console.error('Error checking time availability:', err);
+      // Don't show error to user, just log it
+    } finally {
+      setTimeCheckLoading(false);
+    }
+  };
+
+  // Search patients by phone or name
+  const handlePatientSearch = async (query) => {
+    setPatientSearchQuery(query);
+    
+    if (!query || query.trim().length < 2) {
+      setPatientSearchResults([]);
+      setShowPatientResults(false);
+      setFormData(prev => ({ ...prev, patient_id: '' }));
+      return;
+    }
+
+    setSearchingPatients(true);
+    try {
+      const response = await searchPatients(query.trim());
+      const results = response.data || [];
+      setPatientSearchResults(results);
+      setShowPatientResults(true);
+    } catch (err) {
+      console.error('Failed to search patients:', err);
+      setPatientSearchResults([]);
+      setShowPatientResults(false);
+    } finally {
+      setSearchingPatients(false);
+    }
+  };
+
+  const handleSelectPatient = (patient) => {
+    setFormData(prev => ({ ...prev, patient_id: patient._id }));
+    setPatientSearchQuery(`${patient.first_name} ${patient.last_name} (${patient.phone})`);
+    setShowPatientResults(false);
+    setPatientSearchResults([]);
+  };
+
+  const handleInputChange = async (e) => {
     const { name, value } = e.target;
     
     // Auto-fill department when doctor is selected
@@ -211,6 +338,45 @@ const ScheduledAppointmentsPage = () => {
       }
     }
     
+    // Round time to 10-minute interval if it's the appointment_time field
+    if (name === 'appointment_time' && value) {
+      const roundedTime = roundTo15Minutes(value);
+      setFormData(prev => {
+        const newFormData = {
+          ...prev,
+          [name]: roundedTime
+        };
+        
+        // Check availability when time is selected
+        if (newFormData.doctor_id && newFormData.appointment_date) {
+          checkTimeAvailability(newFormData.doctor_id, newFormData.appointment_date, roundedTime);
+        }
+        
+        return newFormData;
+      });
+      return;
+    }
+    
+    // Check time availability when doctor or date changes
+    if ((name === 'doctor_id' || name === 'appointment_date') && formData.appointment_time) {
+      const doctorId = name === 'doctor_id' ? value : formData.doctor_id;
+      const date = name === 'appointment_date' ? value : formData.appointment_date;
+      
+      setFormData(prev => {
+        const newFormData = {
+          ...prev,
+          [name]: value
+        };
+        
+        if (doctorId && date && newFormData.appointment_time) {
+          checkTimeAvailability(doctorId, date, newFormData.appointment_time);
+        }
+        
+        return newFormData;
+      });
+      return;
+    }
+    
     setFormData(prev => ({
       ...prev,
       [name]: value
@@ -219,10 +385,22 @@ const ScheduledAppointmentsPage = () => {
 
   const handleNewPatientChange = (e) => {
     const { name, value } = e.target;
-    setNewPatientData(prev => ({
-      ...prev,
-      [name]: value
-    }));
+    
+    // Handle nested address fields
+    if (name === 'district' || name === 'sector') {
+      setNewPatientData(prev => ({
+        ...prev,
+        address: {
+          ...prev.address,
+          [name]: value
+        }
+      }));
+    } else {
+      setNewPatientData(prev => ({
+        ...prev,
+        [name]: value
+      }));
+    }
   };
 
   const handleOpenBookingModal = (schedule = null) => {
@@ -262,14 +440,17 @@ const ScheduledAppointmentsPage = () => {
       // Convert day of week to actual date
       const appointmentDate = getNextDateForDay(schedule.day_of_week);
       
-      // Set time to start_time, but user can change it to any time within the schedule range
+      // Round start_time to nearest 10-minute interval to ensure it's selectable
+      const roundedStartTime = schedule.start_time ? roundTo15Minutes(schedule.start_time) : '';
+      
+      // Set time to rounded start_time, but user can change it to any time within the schedule range
       // The schedule shows the doctor is available from start_time to end_time
       setFormData({
         patient_id: '',
         doctor_id: doctorId || '',
         department_id: departmentId || '',
         appointment_date: appointmentDate || '',
-        appointment_time: schedule.start_time || '',
+        appointment_time: roundedStartTime,
         reason: '',
         status: 'scheduled',
         // Store schedule info for reference
@@ -299,7 +480,11 @@ const ScheduledAppointmentsPage = () => {
       phone: '',
       date_of_birth: '',
       gender: '',
-      address: ''
+      address: {
+        district: '',
+        sector: ''
+      },
+      origin: 'Rwandan'
     });
     setError(null);
     setSuccess(null);
@@ -324,10 +509,19 @@ const ScheduledAppointmentsPage = () => {
       phone: '',
       date_of_birth: '',
       gender: '',
-      address: ''
+      address: {
+        district: '',
+        sector: ''
+      },
+      origin: 'Rwandan'
     });
     setError(null);
     setSuccess(null);
+    setTimeAvailability({});
+    setTimeCheckLoading(false);
+    setPatientSearchQuery('');
+    setPatientSearchResults([]);
+    setShowPatientResults(false);
   };
 
   const handleBookAppointment = async (e) => {
@@ -335,9 +529,12 @@ const ScheduledAppointmentsPage = () => {
     setError(null);
     setSuccess(null);
     
+    console.log('Form submission started:', { patientType, formData, newPatientData });
+    
     // Validate required fields
     if (!formData.patient_id && patientType === 'existing') {
       setError('Please select a patient');
+      console.error('Validation failed: No patient selected');
       return;
     }
     
@@ -365,6 +562,12 @@ const ScheduledAppointmentsPage = () => {
     const timeRegex = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
     if (!timeRegex.test(formData.appointment_time)) {
       setError('Please provide valid time format (HH:MM)');
+      return;
+    }
+    
+    // Validate 10-minute interval
+    if (!isValid15MinuteInterval(formData.appointment_time)) {
+      setError('Appointment time must be in 10-minute intervals (e.g., 08:00, 08:10, 08:20, 08:30)');
       return;
     }
     
@@ -416,16 +619,55 @@ const ScheduledAppointmentsPage = () => {
       
       // If creating new patient, create patient first
       if (patientType === 'new') {
-        // Validate new patient data
-        if (!newPatientData.first_name || !newPatientData.last_name || !newPatientData.email) {
-          setError('Please fill in all required patient fields (First Name, Last Name, Email)');
+        // Validate new patient data - check all required fields
+        if (!newPatientData.first_name || !newPatientData.last_name || !newPatientData.phone) {
+          setError('Please fill in all required patient fields (First Name, Last Name, Phone)');
           return;
         }
         
-        const patientResponse = await createPatient(newPatientData);
-        patientId = patientResponse.data._id;
-        // Refresh patients list
-        await fetchPatients();
+        // Validate district and sector (marked as required in form)
+        if (!newPatientData.address.district || !newPatientData.address.sector) {
+          setError('Please fill in District and Sector fields (both are required)');
+          return;
+        }
+        
+        // Validate email (now required)
+        if (!newPatientData.email) {
+          setError('Email is required');
+          return;
+        }
+        
+        // Prepare patient data with nested address structure
+        const patientSubmitData = {
+          first_name: newPatientData.first_name,
+          last_name: newPatientData.last_name,
+          email: newPatientData.email,
+          phone: newPatientData.phone,
+          date_of_birth: newPatientData.date_of_birth,
+          gender: newPatientData.gender,
+          address: {
+            district: newPatientData.address.district,
+            sector: newPatientData.address.sector
+          },
+          origin: newPatientData.origin || 'Rwandan'
+        };
+        
+        try {
+          const patientResponse = await createPatient(patientSubmitData);
+          patientId = patientResponse.data._id;
+          // Refresh patients list
+          await fetchPatients();
+        } catch (patientErr) {
+          console.error('Error creating patient:', patientErr);
+          const patientErrorMessage = patientErr.message || 
+                                    (patientErr.data && patientErr.data.message) ||
+                                    (patientErr.data && patientErr.data.errors && Array.isArray(patientErr.data.errors) 
+                                      ? patientErr.data.errors.join(', ') 
+                                      : null) ||
+                                    'Failed to create patient. Please check all fields and try again.';
+          setError(`Failed to create patient: ${patientErrorMessage}`);
+          return;
+        }
       }
       
       // Prepare submit data - only include required fields and non-empty optional fields
@@ -445,7 +687,16 @@ const ScheduledAppointmentsPage = () => {
       
       console.log('Submitting appointment data:', submitData);
       
+      // Validate patientId exists before submitting
+      if (!patientId) {
+        setError('Patient ID is missing. Please select or create a patient.');
+        console.error('Validation failed: Patient ID is missing');
+        return;
+      }
+      
+      console.log('Creating appointment with data:', submitData);
       const appointmentResponse = await createAppointment(submitData);
+      console.log('Appointment created successfully:', appointmentResponse);
       const createdAppointment = appointmentResponse.data || appointmentResponse;
       
       // Notify the doctor about the new appointment
@@ -456,20 +707,106 @@ const ScheduledAppointmentsPage = () => {
         console.warn('Failed to send notification to doctor:', notifyErr);
       }
       
-      setSuccess(patientType === 'new' 
-        ? 'Patient and appointment booked successfully!' 
-        : 'Appointment booked successfully!');
+      // Store appointment details before clearing form
+      const bookedTime = formData.appointment_time;
+      const bookedDoctorId = formData.doctor_id;
+      const bookedDate = formData.appointment_date;
+      
+      // Format appointment details for success modal
+      const doctorName = doctors.find(d => d._id === formData.doctor_id);
+      const doctorDisplayName = doctorName 
+        ? `Dr. ${doctorName.first_name} ${doctorName.last_name}`
+        : 'Selected Doctor';
+      
+      const formattedDate = new Date(formData.appointment_date).toLocaleDateString('en-US', {
+        weekday: 'long',
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric'
+      });
+      
+      // Store success modal data
+      setSuccessModalData({
+        patientName: patientType === 'new' 
+          ? `${newPatientData.first_name} ${newPatientData.last_name}`
+          : (patients.find(p => p._id === formData.patient_id)?.first_name + ' ' + patients.find(p => p._id === formData.patient_id)?.last_name || 'Patient'),
+        doctorName: doctorDisplayName,
+        date: formattedDate,
+        time: formData.appointment_time,
+        isNewPatient: patientType === 'new'
+      });
+      
+      // Close booking modal
+      setShowBookingModal(false);
+      setPatientType('existing');
+      setFormData({
+        patient_id: '',
+        doctor_id: '',
+        department_id: '',
+        appointment_date: '',
+        appointment_time: '',
+        reason: '',
+        status: 'scheduled'
+      });
+      setNewPatientData({
+        first_name: '',
+        last_name: '',
+        email: '',
+        phone: '',
+        date_of_birth: '',
+        gender: '',
+        address: '',
+        district: '',
+        sector: ''
+      });
+      setError(null);
+      setTimeCheckLoading(false);
+      setPatientSearchQuery('');
+      setPatientSearchResults([]);
+      setShowPatientResults(false);
+      
+      // Small delay to ensure booking modal closes before showing success modal
+      setTimeout(() => {
+        setShowSuccessModal(true);
+      }, 300);
+      
+      // Immediately mark the booked time as unavailable
+      if (bookedTime) {
+        setTimeAvailability(prev => ({
+          ...prev,
+          [bookedTime]: false
+        }));
+      }
       
       // Refresh the schedules list
       await fetchSchedules();
       
-      // Close modal immediately to show success message
-        handleCloseBookingModal();
+      // Refresh time availability for this doctor/date combination to ensure all booked times are updated
+      if (bookedDoctorId && bookedDate) {
+        try {
+          const existingAppointmentsResponse = await getAppointments({
+            doctor_id: bookedDoctorId,
+            date: bookedDate,
+            status: 'scheduled'
+          });
+          
+          const existingAppointments = existingAppointmentsResponse.data || [];
+          const bookedTimes = {};
+          
+          // Mark all booked times as unavailable
+          existingAppointments.forEach(apt => {
+            if (apt.appointment_time) {
+              bookedTimes[apt.appointment_time] = false;
+            }
+          });
+          
+          setTimeAvailability(bookedTimes);
+        } catch (err) {
+          console.error('Error refreshing booked times:', err);
+        }
+      }
       
-      // Auto-dismiss success message after 5 seconds
-      setTimeout(() => {
-        setSuccess(null);
-      }, 5000);
+      // Success modal will be shown, no need for auto-dismiss
     } catch (err) {
       console.error('Error booking appointment:', err);
       // Extract detailed error message
@@ -498,9 +835,21 @@ const ScheduledAppointmentsPage = () => {
         errorMessage = 'The selected patient could not be found. Please refresh the page and try again.';
       } else if (errorMessage.includes('Department not found')) {
         errorMessage = 'The selected department could not be found. Please refresh the page and try again.';
+      } else if (errorMessage.includes('validation') || errorMessage.includes('required')) {
+        errorMessage = `Validation Error: ${errorMessage}. Please check all required fields are filled correctly.`;
       }
       
+      // Make sure error is displayed and modal stays open
       setError(errorMessage);
+      setSuccess(null);
+      
+      // Scroll to error in modal
+      setTimeout(() => {
+        const errorElement = document.querySelector('.alert-error');
+        if (errorElement) {
+          errorElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 100);
     }
   };
 
@@ -618,25 +967,10 @@ const ScheduledAppointmentsPage = () => {
           </button>
         </div>
 
-        {/* Success Message - Fixed at Top */}
-        {success && (
-          <div className="alert alert-success alert-success-fixed">
-            <svg className="alert-icon" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <path d="M12 2C6.48 2 2 6.48 2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2ZM10 17L5 12L6.41 10.59L10 14.17L17.59 6.58L19 8L10 17Z" fill="currentColor"/>
-            </svg>
-            <span>{success}</span>
-            <button 
-              className="alert-close" 
-              onClick={() => setSuccess(null)}
-              aria-label="Close"
-            >
-              ×
-            </button>
-          </div>
-        )}
+        {/* Success Message removed - now shown in modal */}
 
-        {/* Error Message */}
-        {error && <ErrorDisplay error={error} />}
+        {/* Error Message - Only show when modal is NOT open */}
+        {error && !showBookingModal && <ErrorDisplay error={error} />}
 
         {/* Doctor Schedules Display */}
         {loading ? (
@@ -769,9 +1103,21 @@ const ScheduledAppointmentsPage = () => {
             </div>
             
             <form onSubmit={handleBookAppointment}>
-              {/* Error Display at top of form */}
+              {/* Error Display at top of form - Inside modal, positioned above form content */}
               {error && (
-                <div style={{ marginBottom: '1.5rem' }}>
+                <div style={{ 
+                  marginBottom: '1.5rem',
+                  position: 'sticky',
+                  top: '0',
+                  zIndex: 1000,
+                  width: '100%',
+                  padding: '1rem 0',
+                  marginTop: '-2rem',
+                  paddingTop: '1.5rem',
+                  backgroundColor: 'white',
+                  animation: 'slideDown 0.3s ease-out',
+                  boxShadow: '0 2px 8px rgba(0, 0, 0, 0.1)'
+                }}>
                   <ErrorDisplay error={error} />
                 </div>
               )}
@@ -805,22 +1151,105 @@ const ScheduledAppointmentsPage = () => {
 
               {/* Patient Selection */}
               {patientType === 'existing' ? (
-                <div className="form-group">
-                  <label htmlFor="patient_id">Patient *</label>
-                  <select
-                    id="patient_id"
+                <div className="form-group" style={{ position: 'relative' }}>
+                  <label htmlFor="patient_search">Search Patient by Phone or Name *</label>
+                  <input
+                    type="text"
+                    id="patient_search"
+                    name="patient_search"
+                    value={patientSearchQuery}
+                    onChange={(e) => handlePatientSearch(e.target.value)}
+                    onFocus={() => {
+                      if (patientSearchResults.length > 0) {
+                        setShowPatientResults(true);
+                      }
+                    }}
+                    placeholder="Enter phone number or patient name..."
+                    required
+                    style={{
+                      width: '100%',
+                      padding: '0.5rem',
+                      fontSize: '1rem',
+                      border: '1px solid #ddd',
+                      borderRadius: '4px'
+                    }}
+                  />
+                  {searchingPatients && (
+                    <div style={{ 
+                      position: 'absolute', 
+                      right: '10px', 
+                      top: '38px',
+                      fontSize: '0.875rem',
+                      color: '#666'
+                    }}>
+                      Searching...
+                    </div>
+                  )}
+                  {showPatientResults && patientSearchResults.length > 0 && (
+                    <div style={{
+                      position: 'absolute',
+                      top: '100%',
+                      left: 0,
+                      right: 0,
+                      backgroundColor: 'white',
+                      border: '1px solid #ddd',
+                      borderRadius: '4px',
+                      maxHeight: '200px',
+                      overflowY: 'auto',
+                      zIndex: 1000,
+                      boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
+                      marginTop: '2px'
+                    }}>
+                      {patientSearchResults.map(patient => (
+                        <div
+                          key={patient._id}
+                          onClick={() => handleSelectPatient(patient)}
+                          style={{
+                            padding: '0.75rem',
+                            cursor: 'pointer',
+                            borderBottom: '1px solid #eee',
+                            transition: 'background-color 0.2s'
+                          }}
+                          onMouseEnter={(e) => e.target.style.backgroundColor = '#f5f5f5'}
+                          onMouseLeave={(e) => e.target.style.backgroundColor = 'white'}
+                        >
+                          <div style={{ fontWeight: '500' }}>
+                            {patient.first_name} {patient.last_name}
+                          </div>
+                          <div style={{ fontSize: '0.875rem', color: '#666', marginTop: '0.25rem' }}>
+                            {patient.phone}
+                            {patient.email && ` • ${patient.email}`}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {showPatientResults && patientSearchQuery.length >= 2 && patientSearchResults.length === 0 && !searchingPatients && (
+                    <div style={{
+                      position: 'absolute',
+                      top: '100%',
+                      left: 0,
+                      right: 0,
+                      backgroundColor: 'white',
+                      border: '1px solid #ddd',
+                      borderRadius: '4px',
+                      padding: '0.75rem',
+                      zIndex: 1000,
+                      marginTop: '2px',
+                      color: '#666'
+                    }}>
+                      No patients found. Please check your search or create a new patient.
+                    </div>
+                  )}
+                  <input
+                    type="hidden"
                     name="patient_id"
                     value={formData.patient_id}
-                    onChange={handleInputChange}
                     required
-                  >
-                    <option value="">Select a patient</option>
-                    {patients.map(patient => (
-                      <option key={patient._id} value={patient._id}>
-                        {patient.first_name} {patient.last_name} ({patient.email})
-                      </option>
-                    ))}
-                  </select>
+                  />
+                  <small className="form-hint" style={{ display: 'block', marginTop: '0.5rem' }}>
+                    Search by phone number or patient name (minimum 2 characters)
+                  </small>
                 </div>
               ) : (
                 <div className="new-patient-section">
@@ -862,16 +1291,19 @@ const ScheduledAppointmentsPage = () => {
                         value={newPatientData.email}
                         onChange={handleNewPatientChange}
                         required
+                        placeholder="patient@example.com"
                       />
                     </div>
                     <div className="form-group">
-                      <label htmlFor="phone">Phone</label>
+                      <label htmlFor="phone">Phone *</label>
                       <input
                         type="tel"
                         id="phone"
                         name="phone"
                         value={newPatientData.phone}
                         onChange={handleNewPatientChange}
+                        required
+                        placeholder="e.g., +250788123456"
                       />
                     </div>
                   </div>
@@ -904,16 +1336,48 @@ const ScheduledAppointmentsPage = () => {
                     </div>
                   </div>
                   
+                  <div className="form-row">
+                    <div className="form-group">
+                      <label htmlFor="district">District *</label>
+                      <input
+                        type="text"
+                        id="district"
+                        name="district"
+                        value={newPatientData.address.district}
+                        onChange={handleNewPatientChange}
+                        required
+                        placeholder="Enter district..."
+                      />
+                    </div>
+
+                    <div className="form-group">
+                      <label htmlFor="sector">Sector *</label>
+                      <input
+                        type="text"
+                        id="sector"
+                        name="sector"
+                        value={newPatientData.address.sector}
+                        onChange={handleNewPatientChange}
+                        required
+                        placeholder="Enter sector..."
+                      />
+                    </div>
+                  </div>
+
                   <div className="form-group">
-                    <label htmlFor="address">Address</label>
-                    <textarea
-                      id="address"
-                      name="address"
-                      value={newPatientData.address}
+                    <label htmlFor="origin">Origin *</label>
+                    <select
+                      id="origin"
+                      name="origin"
+                      value={newPatientData.origin}
                       onChange={handleNewPatientChange}
-                      rows="2"
-                      placeholder="Enter patient address..."
-                    />
+                      required
+                    >
+                      <option value="Rwandan">Rwandan</option>
+                      <option value="East African">East African</option>
+                      <option value="African">African</option>
+                      <option value="Rest of the world">Rest of the world</option>
+                    </select>
                   </div>
                 </div>
               )}
@@ -971,26 +1435,92 @@ const ScheduledAppointmentsPage = () => {
 
                 <div className="form-group">
                   <label htmlFor="appointment_time">Appointment Time *</label>
-                  <input
-                    type="time"
+                  <select
                     id="appointment_time"
                     name="appointment_time"
-                    value={formData.appointment_time}
+                    value={formData.appointment_time || ''}
                     onChange={handleInputChange}
                     required
-                    min={formData.schedule_start_time || undefined}
-                    max={formData.schedule_end_time || undefined}
-                  />
+                    disabled={timeCheckLoading}
+                    style={{ 
+                      padding: '0.5rem',
+                      fontSize: '1rem',
+                      border: formData.appointment_time && timeAvailability[formData.appointment_time] === false 
+                        ? '2px solid #dc3545' 
+                        : '1px solid #ddd',
+                      borderRadius: '4px',
+                      width: '100%',
+                      backgroundColor: timeCheckLoading ? '#f5f5f5' : 'white'
+                    }}
+                  >
+                    <option value="">Select a time slot</option>
+                    {(() => {
+                      const startTime = formData.schedule_start_time || '08:00';
+                      const endTime = formData.schedule_end_time || '18:00';
+                      const timeSlots = generateTimeSlots(startTime, endTime);
+                      
+                      // Filter out booked times - they should disappear completely
+                      const availableSlots = timeSlots.filter(time => {
+                        const isAvailable = timeAvailability[time];
+                        // Only show times that are not explicitly marked as booked (false)
+                        // If timeAvailability[time] is undefined, it means we haven't checked yet, so show it
+                        return isAvailable !== false;
+                      });
+                      
+                      // Ensure selected value is included in options if it's not already (but not if it's booked)
+                      const selectedTime = formData.appointment_time;
+                      const allSlots = selectedTime && !availableSlots.includes(selectedTime) && isValid15MinuteInterval(selectedTime) && timeAvailability[selectedTime] !== false
+                        ? [...availableSlots, selectedTime].sort()
+                        : availableSlots;
+                      
+                      return allSlots.map(time => (
+                        <option 
+                          key={time} 
+                          value={time}
+                        >
+                          {time}
+                        </option>
+                      ));
+                    })()}
+                  </select>
+                  {timeCheckLoading && (
+                    <div style={{ 
+                      marginTop: '0.5rem', 
+                      padding: '0.5rem', 
+                      fontSize: '0.9rem',
+                      color: '#666'
+                    }}>
+                      ⏳ Checking availability...
+                    </div>
+                  )}
+                  {formData.appointment_time && !timeCheckLoading && (
+                    <div style={{ 
+                      marginTop: '0.5rem', 
+                      padding: '0.5rem', 
+                      backgroundColor: timeAvailability[formData.appointment_time] === false 
+                        ? '#fff3cd' 
+                        : '#e7f3ff', 
+                      borderRadius: '4px',
+                      fontSize: '0.9rem',
+                      color: timeAvailability[formData.appointment_time] === false 
+                        ? '#856404' 
+                        : '#0066cc',
+                      border: timeAvailability[formData.appointment_time] === false 
+                        ? '1px solid #ffc107' 
+                        : 'none'
+                    }}>
+                      {timeAvailability[formData.appointment_time] === false ? (
+                        <>⚠️ <strong>{formData.appointment_time}</strong> is already booked. Please select another time.</>
+                      ) : (
+                        <>✓ Selected: <strong>{formData.appointment_time}</strong> (Available)</>
+                      )}
+                    </div>
+                  )}
                   <small className="form-hint">
                     {formData.schedule_start_time && formData.schedule_end_time 
-                      ? `Select time between ${formData.schedule_start_time} and ${formData.schedule_end_time}`
-                      : 'Format: HH:MM (24-hour)'}
+                      ? `Select time between ${formData.schedule_start_time} and ${formData.schedule_end_time} (10-minute intervals)`
+                      : 'Select a time slot (10-minute intervals)'}
                   </small>
-                  {formData.schedule_start_time && formData.schedule_end_time && (
-                    <small className="form-hint" style={{ display: 'block', marginTop: '0.25rem', color: '#dc3545' }}>
-                      ⚠️ Note: If this time is already booked, try selecting a different time within this range.
-                    </small>
-                  )}
                 </div>
               </div>
 
@@ -1015,6 +1545,128 @@ const ScheduledAppointmentsPage = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Success Modal */}
+      {showSuccessModal && successModalData && (
+        <div 
+          className="modal-overlay" 
+          onClick={() => setShowSuccessModal(false)}
+          style={{ zIndex: 2000 }}
+        >
+          <div 
+            className="modal-content success-modal" 
+            onClick={(e) => e.stopPropagation()} 
+            style={{ maxWidth: '500px', zIndex: 2001 }}
+          >
+            <div className="modal-header" style={{ background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)', color: 'white', borderRadius: '16px 16px 0 0' }}>
+              <h2 style={{ color: 'white', margin: 0, display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                <svg style={{ width: '28px', height: '28px' }} viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <path d="M12 2C6.48 2 2 6.48 2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2ZM10 17L5 12L6.41 10.59L10 14.17L17.59 6.58L19 8L10 17Z" fill="currentColor"/>
+                </svg>
+                Appointment Booked Successfully!
+              </h2>
+              <button 
+                className="modal-close" 
+                onClick={() => setShowSuccessModal(false)}
+                style={{ color: 'white', background: 'rgba(255,255,255,0.2)' }}
+              >
+                ×
+              </button>
+            </div>
+            
+            <div style={{ padding: '2rem', textAlign: 'center' }}>
+              <div style={{ 
+                width: '80px', 
+                height: '80px', 
+                margin: '0 auto 1.5rem',
+                background: 'linear-gradient(135deg, #d1fae5 0%, #a7f3d0 100%)',
+                borderRadius: '50%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                animation: 'pulse 2s ease-in-out infinite'
+              }}>
+                <svg style={{ width: '48px', height: '48px', color: '#059669' }} viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <path d="M12 2C6.48 2 2 6.48 2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2ZM10 17L5 12L6.41 10.59L10 14.17L17.59 6.58L19 8L10 17Z" fill="currentColor"/>
+                </svg>
+              </div>
+              
+              <h3 style={{ color: '#1e3a5f', marginBottom: '1rem', fontSize: '1.5rem' }}>
+                {successModalData.isNewPatient ? 'Patient & Appointment Created!' : 'Appointment Confirmed!'}
+              </h3>
+              
+              <div style={{ 
+                background: '#f0f9ff', 
+                padding: '1.5rem', 
+                borderRadius: '12px', 
+                marginBottom: '1.5rem',
+                textAlign: 'left'
+              }}>
+                <div style={{ marginBottom: '0.75rem' }}>
+                  <strong style={{ color: '#64748b' }}>Patient:</strong>
+                  <div style={{ color: '#1e3a5f', fontSize: '1.1rem', marginTop: '0.25rem' }}>
+                    {successModalData.patientName}
+                  </div>
+                </div>
+                <div style={{ marginBottom: '0.75rem' }}>
+                  <strong style={{ color: '#64748b' }}>Doctor:</strong>
+                  <div style={{ color: '#1e3a5f', fontSize: '1.1rem', marginTop: '0.25rem' }}>
+                    {successModalData.doctorName}
+                  </div>
+                </div>
+                <div style={{ marginBottom: '0.75rem' }}>
+                  <strong style={{ color: '#64748b' }}>Date:</strong>
+                  <div style={{ color: '#1e3a5f', fontSize: '1.1rem', marginTop: '0.25rem' }}>
+                    {successModalData.date}
+                  </div>
+                </div>
+                <div>
+                  <strong style={{ color: '#64748b' }}>Time:</strong>
+                  <div style={{ color: '#007bff', fontSize: '1.2rem', fontWeight: '600', marginTop: '0.25rem' }}>
+                    {successModalData.time}
+                  </div>
+                </div>
+              </div>
+              
+              <div style={{
+                background: 'linear-gradient(135deg, #fef3c7 0%, #fde68a 100%)',
+                padding: '1.25rem',
+                borderRadius: '12px',
+                border: '2px solid #f59e0b',
+                marginBottom: '1.5rem'
+              }}>
+                <div style={{ 
+                  display: 'flex', 
+                  alignItems: 'center', 
+                  gap: '0.75rem',
+                  justifyContent: 'center',
+                  color: '#92400e',
+                  fontSize: '1.1rem',
+                  fontWeight: '600'
+                }}>
+                  <svg style={{ width: '24px', height: '24px' }} viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M12 2C6.48 2 2 6.48 2 12C2 17.52 6.48 22 12 22C17.52 22 22 17.52 22 12C22 6.48 17.52 2 12 2ZM13 17H11V15H13V17ZM13 13H11V7H13V13Z" fill="currentColor"/>
+                  </svg>
+                  <span>You have already booked. Please come before 10 minutes of your scheduled time.</span>
+                </div>
+              </div>
+              
+              <button
+                className="btn btn-primary"
+                onClick={() => setShowSuccessModal(false)}
+                style={{
+                  width: '100%',
+                  padding: '0.875rem 2rem',
+                  fontSize: '1.1rem',
+                  fontWeight: '600'
+                }}
+              >
+                Got it, Thank you!
+              </button>
+            </div>
           </div>
         </div>
       )}

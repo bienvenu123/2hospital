@@ -7,11 +7,12 @@ import {
   getAppointmentsByPatient,
   getAppointmentsByDoctor
 } from '../services/appointmentService';
-import { getPatients, createPatient } from '../services/patientService';
+import { getPatients, createPatient, searchPatients } from '../services/patientService';
 import { getDoctors, getDoctor } from '../services/doctorService';
 import { getDepartments } from '../services/departmentService';
 import { createNotification } from '../services/notificationService';
 import { getCurrentDoctorId, isDoctor } from '../utils/doctorUtils';
+import { generateTimeSlots, isValid15MinuteInterval, roundTo15Minutes } from '../utils/timeUtils';
 import ErrorDisplay from '../components/ErrorDisplay';
 import ReportButton from '../components/ReportButton';
 import './AppointmentsPage.css';
@@ -21,6 +22,8 @@ const AppointmentsPage = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(null);
+  const [timeAvailability, setTimeAvailability] = useState({}); // Track which times are available
+  const [timeCheckLoading, setTimeCheckLoading] = useState(false);
   
   // Form state
   const [showModal, setShowModal] = useState(false);
@@ -42,7 +45,9 @@ const AppointmentsPage = () => {
     phone: '',
     date_of_birth: '',
     gender: '',
-    address: ''
+    address: '',
+    district: '',
+    sector: ''
   });
   
   // Filter state
@@ -57,6 +62,12 @@ const AppointmentsPage = () => {
   const [patients, setPatients] = useState([]);
   const [doctors, setDoctors] = useState([]);
   const [departments, setDepartments] = useState([]);
+  
+  // Patient search state
+  const [patientSearchQuery, setPatientSearchQuery] = useState('');
+  const [patientSearchResults, setPatientSearchResults] = useState([]);
+  const [showPatientResults, setShowPatientResults] = useState(false);
+  const [searchingPatients, setSearchingPatients] = useState(false);
 
   const fetchAppointments = useCallback(async () => {
     setLoading(true);
@@ -80,13 +91,30 @@ const AppointmentsPage = () => {
         response = await getAppointments(filters);
       }
       
-      setAppointments(response.data || []);
+      const appointmentsData = response.data || [];
+      
+      // If patient_id is not populated as an object, enrich with patient data from patients list
+      const enrichedAppointments = appointmentsData.map((appointment) => {
+        // If patient_id is just an ID string, try to find patient in the patients list
+        if (appointment.patient_id && typeof appointment.patient_id === 'string' && patients.length > 0) {
+          const patient = patients.find(p => p._id === appointment.patient_id);
+          if (patient) {
+            return {
+              ...appointment,
+              patient_id: patient
+            };
+          }
+        }
+        return appointment;
+      });
+      
+      setAppointments(enrichedAppointments);
     } catch (err) {
       setError(err.message || 'Failed to fetch appointments');
     } finally {
       setLoading(false);
     }
-  }, [filters]);
+  }, [filters, patients]);
 
   const fetchPatients = useCallback(async () => {
     try {
@@ -130,20 +158,139 @@ const AppointmentsPage = () => {
     }
   }, []);
 
-  // Fetch appointments on component mount and when filters change
-  useEffect(() => {
-    fetchAppointments();
-  }, [fetchAppointments]);
-
-  // Fetch dropdown data on component mount
+  // Fetch dropdown data on component mount first
   useEffect(() => {
     fetchPatients();
     fetchDoctors();
     fetchDepartments();
   }, [fetchPatients, fetchDoctors, fetchDepartments]);
 
-  const handleInputChange = (e) => {
+  // Fetch appointments after component mount and when filters/patients change
+  useEffect(() => {
+    fetchAppointments();
+  }, [fetchAppointments]);
+
+  // Search patients by phone or name
+  const handlePatientSearch = async (query) => {
+    setPatientSearchQuery(query);
+    
+    if (!query || query.trim().length < 2) {
+      setPatientSearchResults([]);
+      setShowPatientResults(false);
+      setFormData(prev => ({ ...prev, patient_id: '' }));
+      return;
+    }
+
+    setSearchingPatients(true);
+    try {
+      const response = await searchPatients(query.trim());
+      const results = response.data || [];
+      setPatientSearchResults(results);
+      setShowPatientResults(true);
+    } catch (err) {
+      console.error('Failed to search patients:', err);
+      setPatientSearchResults([]);
+      setShowPatientResults(false);
+    } finally {
+      setSearchingPatients(false);
+    }
+  };
+
+  const handleSelectPatient = (patient) => {
+    setFormData(prev => ({ ...prev, patient_id: patient._id }));
+    setPatientSearchQuery(`${patient.first_name} ${patient.last_name} (${patient.phone})`);
+    setShowPatientResults(false);
+    setPatientSearchResults([]);
+  };
+
+  // Check if selected time is already booked
+  const checkTimeAvailability = async (doctorId, date, time) => {
+    if (!doctorId || !date || !time) {
+      setTimeAvailability({});
+      return;
+    }
+
+    setTimeCheckLoading(true);
+    try {
+      const existingAppointmentsResponse = await getAppointments({
+        doctor_id: doctorId,
+        date: date,
+        status: 'scheduled'
+      });
+      
+      const existingAppointments = existingAppointmentsResponse.data || [];
+      // Exclude the current appointment being edited
+      const filteredAppointments = editingAppointment 
+        ? existingAppointments.filter(apt => apt._id !== editingAppointment._id)
+        : existingAppointments;
+      
+      const isBooked = filteredAppointments.some(apt => apt.appointment_time === time);
+      
+      setTimeAvailability({
+        [time]: !isBooked // true if available, false if booked
+      });
+      
+      if (isBooked) {
+        const formattedDate = new Date(date).toLocaleDateString('en-US', {
+          weekday: 'long',
+          year: 'numeric',
+          month: 'long',
+          day: 'numeric'
+        });
+        setError(`⚠️ This time slot (${time}) has already been booked by another patient on ${formattedDate}. Please select a different time.`);
+      } else {
+        // Clear error if time is available
+        setError(null);
+      }
+    } catch (err) {
+      console.error('Error checking time availability:', err);
+    } finally {
+      setTimeCheckLoading(false);
+    }
+  };
+
+  const handleInputChange = async (e) => {
     const { name, value } = e.target;
+    
+    // Round time to 10-minute interval if it's the appointment_time field
+    if (name === 'appointment_time' && value) {
+      const roundedTime = roundTo15Minutes(value);
+      setFormData(prev => {
+        const newFormData = {
+          ...prev,
+          [name]: roundedTime
+        };
+        
+        // Check availability when time is selected
+        if (newFormData.doctor_id && newFormData.appointment_date) {
+          checkTimeAvailability(newFormData.doctor_id, newFormData.appointment_date, roundedTime);
+        }
+        
+        return newFormData;
+      });
+      return;
+    }
+    
+    // Check time availability when doctor or date changes
+    if ((name === 'doctor_id' || name === 'appointment_date') && formData.appointment_time) {
+      const doctorId = name === 'doctor_id' ? value : formData.doctor_id;
+      const date = name === 'appointment_date' ? value : formData.appointment_date;
+      
+      setFormData(prev => {
+        const newFormData = {
+          ...prev,
+          [name]: value
+        };
+        
+        if (doctorId && date && newFormData.appointment_time) {
+          checkTimeAvailability(doctorId, date, newFormData.appointment_time);
+        }
+        
+        return newFormData;
+      });
+      return;
+    }
+    
     setFormData(prev => ({
       ...prev,
       [name]: value
@@ -165,12 +312,17 @@ const AppointmentsPage = () => {
       const appointmentDate = appointment.appointment_date 
         ? new Date(appointment.appointment_date).toISOString().split('T')[0]
         : '';
+      // Round appointment time to 10-minute interval if it exists
+      const appointmentTime = appointment.appointment_time 
+        ? roundTo15Minutes(appointment.appointment_time) 
+        : '';
+      
       setFormData({
         patient_id: appointment.patient_id._id || appointment.patient_id || '',
         doctor_id: appointment.doctor_id._id || appointment.doctor_id || '',
         department_id: appointment.department_id._id || appointment.department_id || '',
         appointment_date: appointmentDate,
-        appointment_time: appointment.appointment_time || '',
+        appointment_time: appointmentTime,
         reason: appointment.reason || '',
         status: appointment.status || 'scheduled'
       });
@@ -181,7 +333,9 @@ const AppointmentsPage = () => {
         phone: '',
         date_of_birth: '',
         gender: '',
-        address: ''
+        address: '',
+        district: '',
+        sector: ''
       });
     } else {
       setEditingAppointment(null);
@@ -207,7 +361,9 @@ const AppointmentsPage = () => {
         phone: '',
         date_of_birth: '',
         gender: '',
-        address: ''
+        address: '',
+        district: '',
+        sector: ''
       });
     }
     setShowModal(true);
@@ -261,14 +417,20 @@ const AppointmentsPage = () => {
       return;
     }
     
+    // Validate 10-minute interval
+    if (formData.appointment_time && !isValid15MinuteInterval(formData.appointment_time)) {
+      setError('Appointment time must be in 10-minute intervals (e.g., 08:00, 08:10, 08:20, 08:30)');
+      return;
+    }
+    
     try {
       let patientId = formData.patient_id;
       
       // If creating new patient, create patient first
       if (!editingAppointment && patientType === 'new') {
         // Validate new patient data
-        if (!newPatientData.first_name || !newPatientData.last_name || !newPatientData.email) {
-          setError('Please fill in all required patient fields (First Name, Last Name, Email)');
+        if (!newPatientData.first_name || !newPatientData.last_name || !newPatientData.phone) {
+          setError('Please fill in all required patient fields (First Name, Last Name, Phone)');
           return;
         }
         
@@ -553,6 +715,8 @@ const AppointmentsPage = () => {
             <thead>
               <tr>
                 <th>Patient</th>
+                <th>Contact</th>
+                <th>Address</th>
                 <th>Doctor</th>
                 <th>Department</th>
                 <th>Date & Time</th>
@@ -566,9 +730,82 @@ const AppointmentsPage = () => {
               {appointments.map(appointment => (
                 <tr key={appointment._id}>
                   <td className="patient-cell">
-                    {getPatientName(appointment.patient_id)}
+                    <div style={{ fontWeight: '600', color: '#1e3a5f' }}>
+                      {getPatientName(appointment.patient_id)}
+                    </div>
                     {appointment.patient_id && typeof appointment.patient_id === 'object' && (
-                      <div className="patient-email">{appointment.patient_id.email}</div>
+                      <>
+                        {appointment.patient_id.email && (
+                          <div className="patient-email">{appointment.patient_id.email}</div>
+                        )}
+                      </>
+                    )}
+                  </td>
+                  <td className="contact-cell">
+                    {appointment.patient_id && typeof appointment.patient_id === 'object' && (
+                      <>
+                        {appointment.patient_id.phone && (
+                          <div style={{ marginBottom: '0.25rem' }}>
+                            <strong>Phone:</strong> {appointment.patient_id.phone}
+                          </div>
+                        )}
+                        {appointment.patient_id.date_of_birth && (
+                          <div style={{ fontSize: '0.875rem', color: '#6c757d', marginBottom: '0.25rem' }}>
+                            <strong>DOB:</strong> {formatDate(appointment.patient_id.date_of_birth)}
+                          </div>
+                        )}
+                        {appointment.patient_id.gender && (
+                          <div style={{ fontSize: '0.875rem', color: '#6c757d' }}>
+                            <strong>Gender:</strong> {appointment.patient_id.gender}
+                          </div>
+                        )}
+                      </>
+                    )}
+                    {(!appointment.patient_id || typeof appointment.patient_id !== 'object' || !appointment.patient_id.phone) && (
+                      <span className="text-muted">N/A</span>
+                    )}
+                  </td>
+                  <td className="address-cell">
+                    {appointment.patient_id && typeof appointment.patient_id === 'object' && (
+                      <>
+                        {appointment.patient_id.address && typeof appointment.patient_id.address === 'object' ? (
+                          <>
+                            {appointment.patient_id.address.district && (
+                              <div style={{ marginBottom: '0.25rem', fontSize: '0.875rem' }}>
+                                {appointment.patient_id.address.district}
+                              </div>
+                            )}
+                            {appointment.patient_id.address.sector && (
+                              <div style={{ fontSize: '0.875rem', color: '#6c757d' }}>
+                                {appointment.patient_id.address.sector}
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          // Fallback for old data structure (if any exists)
+                          <>
+                            {appointment.patient_id.address && (
+                              <div style={{ marginBottom: '0.25rem', fontSize: '0.875rem' }}>
+                                {appointment.patient_id.address}
+                              </div>
+                            )}
+                            {(appointment.patient_id.district || appointment.patient_id.sector) && (
+                              <div style={{ fontSize: '0.875rem', color: '#6c757d' }}>
+                                {appointment.patient_id.district && <span>{appointment.patient_id.district}</span>}
+                                {appointment.patient_id.district && appointment.patient_id.sector && <span>, </span>}
+                                {appointment.patient_id.sector && <span>{appointment.patient_id.sector}</span>}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </>
+                    )}
+                    {(!appointment.patient_id || typeof appointment.patient_id !== 'object' || 
+                      (!appointment.patient_id.address || 
+                       (typeof appointment.patient_id.address === 'object' && 
+                        !appointment.patient_id.address.district && 
+                        !appointment.patient_id.address.sector))) && (
+                      <span className="text-muted">N/A</span>
                     )}
                   </td>
                   <td className="doctor-cell">
@@ -659,24 +896,105 @@ const AppointmentsPage = () => {
 
               {/* Patient Selection - Show for existing patients or when editing */}
               {patientType === 'existing' || editingAppointment ? (
-                <div className="form-row">
-                  <div className="form-group">
-                    <label htmlFor="patient_id">Patient *</label>
-                    <select
-                      id="patient_id"
-                      name="patient_id"
-                      value={formData.patient_id}
-                      onChange={handleInputChange}
-                      required={patientType === 'existing' || editingAppointment}
-                    >
-                      <option value="">Select a patient</option>
-                      {patients.map(patient => (
-                        <option key={patient._id} value={patient._id}>
-                          {patient.first_name} {patient.last_name} ({patient.email})
-                        </option>
+                <div className="form-group" style={{ position: 'relative' }}>
+                  <label htmlFor="patient_search">Search Patient by Phone or Name *</label>
+                  <input
+                    type="text"
+                    id="patient_search"
+                    name="patient_search"
+                    value={patientSearchQuery}
+                    onChange={(e) => handlePatientSearch(e.target.value)}
+                    onFocus={() => {
+                      if (patientSearchResults.length > 0) {
+                        setShowPatientResults(true);
+                      }
+                    }}
+                    placeholder="Enter phone number or patient name..."
+                    required={patientType === 'existing' || editingAppointment}
+                    style={{
+                      width: '100%',
+                      padding: '0.5rem',
+                      fontSize: '1rem',
+                      border: '1px solid #ddd',
+                      borderRadius: '4px'
+                    }}
+                  />
+                  {searchingPatients && (
+                    <div style={{ 
+                      position: 'absolute', 
+                      right: '10px', 
+                      top: '38px',
+                      fontSize: '0.875rem',
+                      color: '#666'
+                    }}>
+                      Searching...
+                    </div>
+                  )}
+                  {showPatientResults && patientSearchResults.length > 0 && (
+                    <div style={{
+                      position: 'absolute',
+                      top: '100%',
+                      left: 0,
+                      right: 0,
+                      backgroundColor: 'white',
+                      border: '1px solid #ddd',
+                      borderRadius: '4px',
+                      maxHeight: '200px',
+                      overflowY: 'auto',
+                      zIndex: 1000,
+                      boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
+                      marginTop: '2px'
+                    }}>
+                      {patientSearchResults.map(patient => (
+                        <div
+                          key={patient._id}
+                          onClick={() => handleSelectPatient(patient)}
+                          style={{
+                            padding: '0.75rem',
+                            cursor: 'pointer',
+                            borderBottom: '1px solid #eee',
+                            transition: 'background-color 0.2s'
+                          }}
+                          onMouseEnter={(e) => e.target.style.backgroundColor = '#f5f5f5'}
+                          onMouseLeave={(e) => e.target.style.backgroundColor = 'white'}
+                        >
+                          <div style={{ fontWeight: '500' }}>
+                            {patient.first_name} {patient.last_name}
+                          </div>
+                          <div style={{ fontSize: '0.875rem', color: '#666', marginTop: '0.25rem' }}>
+                            {patient.phone}
+                            {patient.email && ` • ${patient.email}`}
+                          </div>
+                        </div>
                       ))}
-                    </select>
-                  </div>
+                    </div>
+                  )}
+                  {showPatientResults && patientSearchQuery.length >= 2 && patientSearchResults.length === 0 && !searchingPatients && (
+                    <div style={{
+                      position: 'absolute',
+                      top: '100%',
+                      left: 0,
+                      right: 0,
+                      backgroundColor: 'white',
+                      border: '1px solid #ddd',
+                      borderRadius: '4px',
+                      padding: '0.75rem',
+                      zIndex: 1000,
+                      marginTop: '2px',
+                      color: '#666'
+                    }}>
+                      No patients found. Please check your search or create a new patient.
+                    </div>
+                  )}
+                  <input
+                    type="hidden"
+                    name="patient_id"
+                    value={formData.patient_id}
+                    required={patientType === 'existing' || editingAppointment}
+                  />
+                  <small className="form-hint" style={{ display: 'block', marginTop: '0.5rem' }}>
+                    Search by phone number or patient name (minimum 2 characters)
+                  </small>
                 </div>
               ) : (
                 /* New Patient Form Fields */
@@ -711,24 +1029,26 @@ const AppointmentsPage = () => {
                   
                   <div className="form-row">
                     <div className="form-group">
-                      <label htmlFor="email">Email *</label>
+                      <label htmlFor="email">Email</label>
                       <input
                         type="email"
                         id="email"
                         name="email"
                         value={newPatientData.email}
                         onChange={handleNewPatientChange}
-                        required
+                        placeholder="patient@example.com (optional)"
                       />
                     </div>
                     <div className="form-group">
-                      <label htmlFor="phone">Phone</label>
+                      <label htmlFor="phone">Phone *</label>
                       <input
                         type="tel"
                         id="phone"
                         name="phone"
                         value={newPatientData.phone}
                         onChange={handleNewPatientChange}
+                        required
+                        placeholder="e.g., +250788123456"
                       />
                     </div>
                   </div>
@@ -762,15 +1082,43 @@ const AppointmentsPage = () => {
                   </div>
                   
                   <div className="form-group">
-                    <label htmlFor="address">Address</label>
+                    <label htmlFor="address">Street Address</label>
                     <textarea
                       id="address"
                       name="address"
                       value={newPatientData.address}
                       onChange={handleNewPatientChange}
                       rows="2"
-                      placeholder="Enter patient address..."
+                      placeholder="Enter street address..."
                     />
+                  </div>
+
+                  <div className="form-row">
+                    <div className="form-group">
+                      <label htmlFor="district">District *</label>
+                      <input
+                        type="text"
+                        id="district"
+                        name="district"
+                        value={newPatientData.district}
+                        onChange={handleNewPatientChange}
+                        required
+                        placeholder="Enter district..."
+                      />
+                    </div>
+
+                    <div className="form-group">
+                      <label htmlFor="sector">Sector *</label>
+                      <input
+                        type="text"
+                        id="sector"
+                        name="sector"
+                        value={newPatientData.sector}
+                        onChange={handleNewPatientChange}
+                        required
+                        placeholder="Enter sector..."
+                      />
+                    </div>
                   </div>
                 </div>
               )}
@@ -844,15 +1192,85 @@ const AppointmentsPage = () => {
 
                 <div className="form-group">
                   <label htmlFor="appointment_time">Appointment Time *</label>
-                  <input
-                    type="time"
+                  <select
                     id="appointment_time"
                     name="appointment_time"
-                    value={formData.appointment_time}
+                    value={formData.appointment_time || ''}
                     onChange={handleInputChange}
                     required
-                  />
-                  <small className="form-hint">Format: HH:MM (24-hour)</small>
+                    disabled={timeCheckLoading}
+                    style={{ 
+                      padding: '0.5rem',
+                      fontSize: '1rem',
+                      border: formData.appointment_time && timeAvailability[formData.appointment_time] === false 
+                        ? '2px solid #dc3545' 
+                        : '1px solid #ddd',
+                      borderRadius: '4px',
+                      width: '100%',
+                      backgroundColor: timeCheckLoading ? '#f5f5f5' : 'white'
+                    }}
+                  >
+                    <option value="">Select a time slot</option>
+                    {(() => {
+                      const timeSlots = generateTimeSlots('08:00', '18:00');
+                      // Ensure selected value is included in options if it's not already
+                      const selectedTime = formData.appointment_time;
+                      const allSlots = selectedTime && !timeSlots.includes(selectedTime) && isValid15MinuteInterval(selectedTime)
+                        ? [...timeSlots, selectedTime].sort()
+                        : timeSlots;
+                      return allSlots.map(time => {
+                        const isAvailable = timeAvailability[time];
+                        const isBooked = isAvailable === false;
+                        return (
+                          <option 
+                            key={time} 
+                            value={time}
+                            disabled={isBooked}
+                            style={{ 
+                              color: isBooked ? '#dc3545' : 'inherit',
+                              backgroundColor: isBooked ? '#fff3cd' : 'white'
+                            }}
+                          >
+                            {time} {isBooked ? '(Already Booked)' : ''}
+                          </option>
+                        );
+                      });
+                    })()}
+                  </select>
+                  {timeCheckLoading && (
+                    <div style={{ 
+                      marginTop: '0.5rem', 
+                      padding: '0.5rem', 
+                      fontSize: '0.9rem',
+                      color: '#666'
+                    }}>
+                      ⏳ Checking availability...
+                    </div>
+                  )}
+                  {formData.appointment_time && !timeCheckLoading && (
+                    <div style={{ 
+                      marginTop: '0.5rem', 
+                      padding: '0.5rem', 
+                      backgroundColor: timeAvailability[formData.appointment_time] === false 
+                        ? '#fff3cd' 
+                        : '#e7f3ff', 
+                      borderRadius: '4px',
+                      fontSize: '0.9rem',
+                      color: timeAvailability[formData.appointment_time] === false 
+                        ? '#856404' 
+                        : '#0066cc',
+                      border: timeAvailability[formData.appointment_time] === false 
+                        ? '1px solid #ffc107' 
+                        : 'none'
+                    }}>
+                      {timeAvailability[formData.appointment_time] === false ? (
+                        <>⚠️ <strong>{formData.appointment_time}</strong> is already booked. Please select another time.</>
+                      ) : (
+                        <>✓ Selected: <strong>{formData.appointment_time}</strong> (Available)</>
+                      )}
+                    </div>
+                  )}
+                  <small className="form-hint">Select a time slot (10-minute intervals)</small>
                 </div>
               </div>
 

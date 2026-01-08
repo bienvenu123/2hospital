@@ -1,5 +1,5 @@
 .patients-page {
-  padding: 2rem;
+  padding: 3rem;
   max-width: 1600px;
   margin: 0 auto;
   min-height: 100vh;
@@ -9,8 +9,8 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 2rem;
-  padding: 1.5rem 2rem;
+  margin-bottom: 2.5rem;
+  padding: 2rem 2.5rem;
   background: white;
   border-radius: 12px;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
@@ -19,17 +19,17 @@
 .patients-header h1 {
   margin: 0;
   color: #1e3a5f;
-  font-size: 2rem;
+  font-size: 2.5rem;
   font-weight: 700;
   letter-spacing: -0.5px;
 }
 
 /* Buttons */
 .btn {
-  padding: 0.75rem 1.5rem;
+  padding: 1rem 2rem;
   border: none;
-  border-radius: 6px;
-  font-size: 1rem;
+  border-radius: 8px;
+  font-size: 1.2rem;
   font-weight: 500;
   cursor: pointer;
   transition: all 0.3s ease;
@@ -58,8 +58,8 @@
 }
 
 .btn-sm {
-  padding: 0.4rem 0.8rem;
-  font-size: 0.875rem;
+  padding: 0.6rem 1.2rem;
+  font-size: 1rem;
 }
 
 .btn-edit {
@@ -84,9 +84,9 @@
 /* Search and Filters Section */
 .search-filters-section {
   display: flex;
-  gap: 1rem;
-  margin-bottom: 1.5rem;
-  padding: 1.5rem;
+  gap: 1.5rem;
+  margin-bottom: 2rem;
+  padding: 2rem;
   background: white;
   border-radius: 12px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
@@ -106,17 +106,17 @@
 .search-group label {
   font-weight: 600;
   color: #495057;
-  font-size: 0.875rem;
+  font-size: 1.1rem;
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
 
 .search-input {
-  padding: 0.75rem;
-  padding-right: 2.5rem;
+  padding: 1rem;
+  padding-right: 3rem;
   border: 2px solid #e9ecef;
   border-radius: 8px;
-  font-size: 0.95rem;
+  font-size: 1.15rem;
   width: 100%;
   box-sizing: border-box;
   transition: all 0.3s ease;
@@ -162,15 +162,15 @@
 .filter-group label {
   font-weight: 500;
   color: #555;
-  font-size: 0.9rem;
+  font-size: 1.1rem;
 }
 
 .filter-group select {
-  padding: 0.5rem;
+  padding: 1rem;
   border: 1px solid #ddd;
-  border-radius: 4px;
-  font-size: 1rem;
-  min-width: 150px;
+  border-radius: 6px;
+  font-size: 1.15rem;
+  min-width: 180px;
 }
 
 .filter-group select:focus {
@@ -181,10 +181,11 @@
 
 /* Alerts */
 .alert {
-  padding: 1rem;
-  border-radius: 6px;
-  margin-bottom: 1rem;
+  padding: 1.25rem;
+  border-radius: 8px;
+  margin-bottom: 1.5rem;
   font-weight: 500;
+  font-size: 1.1rem;
 }
 
 .alert-error {
@@ -203,9 +204,9 @@
 .loading,
 .no-data {
   text-align: center;
-  padding: 3rem;
+  padding: 4rem;
   color: #6c757d;
-  font-size: 1.1rem;
+  font-size: 1.4rem;
 }
 
 .text-muted {
@@ -217,7 +218,7 @@
 .table-container {
   overflow-x: auto;
   background-color: white;
-  border-radius: 8px;
+  border-radius: 12px;
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
 }
 
@@ -231,18 +232,20 @@
 }
 
 .patients-table th {
-  padding: 1rem;
+  padding: 1.5rem;
   text-align: left;
   font-weight: 600;
   color: #333;
+  font-size: 1.15rem;
   border-bottom: 2px solid #dee2e6;
   white-space: nowrap;
 }
 
 .patients-table td {
-  padding: 1rem;
+  padding: 1.5rem;
   border-bottom: 1px solid #dee2e6;
   color: #555;
+  font-size: 1.1rem;
 }
 
 .patients-table tbody tr:hover {
@@ -256,6 +259,7 @@
 .patient-name {
   font-weight: 600;
   color: #333;
+  font-size: 1.15rem;
 }
 
 .address-cell {
@@ -266,9 +270,9 @@
 /* Gender Badge */
 .gender-badge {
   display: inline-block;
-  padding: 0.25rem 0.75rem;
+  padding: 0.5rem 1rem;
   border-radius: 12px;
-  font-size: 0.875rem;
+  font-size: 1rem;
   font-weight: 500;
   text-transform: capitalize;
 }
@@ -284,6 +288,41 @@
 }
 
 .gender-other {
+  background-color: #e7e7e7;
+  color: #495057;
+}
+
+/* Origin Badge */
+.origin-badge {
+  display: inline-block;
+  padding: 0.5rem 1rem;
+  border-radius: 12px;
+  font-size: 1rem;
+  font-weight: 500;
+  text-transform: capitalize;
+}
+
+.origin-rwandan {
+  background-color: #d1e7dd;
+  color: #0f5132;
+}
+
+.origin-east-african {
+  background-color: #fff3cd;
+  color: #856404;
+}
+
+.origin-african {
+  background-color: #cfe2ff;
+  color: #084298;
+}
+
+.origin-rest-of-the-world {
+  background-color: #f8d7da;
+  color: #842029;
+}
+
+.origin-unknown {
   background-color: #e7e7e7;
   color: #495057;
 }
@@ -306,14 +345,14 @@
   justify-content: center;
   align-items: center;
   z-index: 1000;
-  padding: 1rem;
+  padding: 2rem;
 }
 
 .modal-content {
   background-color: white;
-  border-radius: 8px;
+  border-radius: 12px;
   width: 100%;
-  max-width: 600px;
+  max-width: 700px;
   max-height: 90vh;
   overflow-y: auto;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
@@ -323,14 +362,14 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 1.5rem;
+  padding: 2rem;
   border-bottom: 1px solid #dee2e6;
 }
 
 .modal-header h2 {
   margin: 0;
   color: #333;
-  font-size: 1.5rem;
+  font-size: 2rem;
 }
 
 .modal-close {
@@ -355,18 +394,18 @@
 }
 
 .modal-content form {
-  padding: 1.5rem;
+  padding: 2rem;
 }
 
 .form-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 1rem;
-  margin-bottom: 1.5rem;
+  gap: 1.5rem;
+  margin-bottom: 2rem;
 }
 
 .form-group {
-  margin-bottom: 1.5rem;
+  margin-bottom: 2rem;
 }
 
 .form-row .form-group {
@@ -375,19 +414,20 @@
 
 .form-group label {
   display: block;
-  margin-bottom: 0.5rem;
+  margin-bottom: 0.75rem;
   font-weight: 500;
   color: #333;
+  font-size: 1.1rem;
 }
 
 .form-group input,
 .form-group textarea,
 .form-group select {
   width: 100%;
-  padding: 0.75rem;
+  padding: 1rem;
   border: 1px solid #ddd;
-  border-radius: 4px;
-  font-size: 1rem;
+  border-radius: 6px;
+  font-size: 1.15rem;
   transition: border-color 0.2s ease;
   box-sizing: border-box;
   font-family: inherit;
@@ -409,9 +449,9 @@
 .modal-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 1rem;
-  margin-top: 2rem;
-  padding-top: 1.5rem;
+  gap: 1.5rem;
+  margin-top: 2.5rem;
+  padding-top: 2rem;
   border-top: 1px solid #dee2e6;
 }
 

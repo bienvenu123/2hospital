@@ -19,6 +19,7 @@ const Navigation = () => {
     { path: '/patients', label: 'Patients', icon: '🏥', roles: ['Admin', 'admin', 'doctor', 'Doctor'] },
     { path: '/doctors', label: 'Doctors', icon: '👨‍⚕️', roles: ['Admin', 'admin'] },
     { path: '/departments', label: 'Departments', icon: '🏢', roles: ['Admin', 'admin'] },
+    { path: '/insurances', label: 'Insurances', icon: '🛡️', roles: ['Admin', 'admin'] },
     { path: '/doctor-schedules', label: 'Doctor Schedules', icon: '📅', roles: ['Admin', 'admin', 'doctor', 'Doctor'] },
     { path: '/appointments', label: 'Appointments', icon: '📋', roles: ['Admin', 'admin', 'doctor', 'Doctor'] },
     { path: '/appointment-status-history', label: 'Status History', icon: '📊', roles: ['Admin', 'admin'] },

@@ -3,6 +3,7 @@ import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'r
 import Navigation from './components/Navigation';
 import WhatsAppButton from './components/WhatsAppButton';
 import { isAuthenticated, getCurrentUser } from './services/authService';
+import { useSessionTimeout } from './hooks/useSessionTimeout';
 import './App.css';
 import './styles/global.css';
 
@@ -16,6 +17,7 @@ import RolesPage from './pages/RolesPage';
 import PatientsPage from './pages/PatientsPage';
 import DoctorsPage from './pages/DoctorsPage';
 import DepartmentsPage from './pages/DepartmentsPage';
+import InsurancesPage from './pages/InsurancesPage';
 import DoctorSchedulesPage from './pages/DoctorSchedulesPage';
 import AppointmentsPage from './pages/AppointmentsPage';
 import AppointmentStatusHistoryPage from './pages/AppointmentStatusHistoryPage';
@@ -35,6 +37,10 @@ import DoctorsChatPage from './pages/DoctorsChatPage';
 function AppContent() {
   const location = useLocation();
   const authenticated = isAuthenticated();
+  
+  // Initialize session timeout (2 minutes)
+  useSessionTimeout(2);
+  
   // Hide navigation on public pages
   const publicPages = ['/scheduled-appointments', '/login', '/home', '/', '/contact', '/contact-patient', '/doctors-chat'];
   const isPublicPage = publicPages.includes(location.pathname);
@@ -66,6 +72,7 @@ function AppContent() {
             <Route path="/patients" element={<PatientsPage />} />
             <Route path="/doctors" element={<DoctorsPage />} />
             <Route path="/departments" element={<DepartmentsPage />} />
+            <Route path="/insurances" element={<InsurancesPage />} />
             <Route path="/doctor-schedules" element={<DoctorSchedulesPage />} />
             <Route path="/appointments" element={<AppointmentsPage />} />
             <Route path="/scheduled-appointments" element={<ScheduledAppointmentsPage />} />
